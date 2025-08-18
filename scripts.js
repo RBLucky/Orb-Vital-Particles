@@ -79,15 +79,15 @@ return 42.0 * dot(m * m, vec4(dot(p0, x0), dot(p1, x1), dot(p2, x2), dot(p3, x3)
 // --- Shaders for Celestial Dust Particles ---
 const vertexShader = `
 uniform float uTime;
+uniform float uDeformationFrequency;
+uniform float uDeformationAmount;
+uniform float uDeformationSpeed; // New uniform
 varying vec3 vPosition;
 varying vec3 vNormal;
 ${glslNoise}
 void main() {
   vNormal = normal;
-  // UPDATED: Increased deformation for a more organic, non-perfect sphere shape
-  float deformationFrequency = 10.0;
-  float deformationAmount = 0.15; 
-  float noise = snoise(position * deformationFrequency + uTime * 0.5) * deformationAmount;
+  float noise = snoise(position * uDeformationFrequency + uTime * uDeformationSpeed) * uDeformationAmount;
   vec3 newPosition = position + normal * noise;
   vPosition = newPosition;
   gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(newPosition, 1.0);
@@ -97,8 +97,14 @@ const fragmentShader = `
 uniform float uTime;
 uniform vec3 uColor1;
 uniform vec3 uColor2;
-// NEW: Uniform for our fake light source
 uniform vec3 uLightPosition; 
+
+// New uniforms for texture and glow
+uniform float uNoiseSpeed;
+uniform float uNoiseFreq1;
+uniform float uNoiseFreq2;
+uniform float uGlowPower;
+uniform vec3 uGlowColor;
 
 varying vec3 vPosition;
 varying vec3 vNormal;
@@ -107,26 +113,21 @@ float fresnel(float power, vec3 normal, vec3 viewDir) {
   return pow(1.0 - dot(normal, viewDir), power);
 }
 void main() {
-  float noiseFreq1 = 2.0;
-  float noiseFreq2 = 8.0;
-  float noiseSpeed = 0.3;
-  float n1 = snoise(vPosition * noiseFreq1 + uTime * noiseSpeed);
-  float n2 = snoise(vPosition * noiseFreq2 + uTime * noiseSpeed);
+  float n1 = snoise(vPosition * uNoiseFreq1 + uTime * uNoiseSpeed);
+  float n2 = snoise(vPosition * uNoiseFreq2 + uTime * uNoiseSpeed);
   float mixFactor = (n1 + 1.0) * 0.5;
   vec3 baseColor = mix(uColor1, uColor2, mixFactor);
   vec3 texturedColor = mix(baseColor, vec3(0.0), (n2 + 1.0) * 0.5 * 0.3);
 
-  // --- NEW: Fake Lighting Calculation ---
-  // 1. Calculate the direction from the fragment to the light source
   vec3 lightDir = normalize(uLightPosition - vPosition);
-  // 2. Calculate the dot product (how much the fragment faces the light)
   float lightFactor = max(0.0, dot(vNormal, lightDir));
-  // 3. Apply the light factor to the color
-  vec3 finalColor = texturedColor * (0.3 + lightFactor * 0.7); // Ambient + Diffuse
+  vec3 finalColor = texturedColor * (0.3 + lightFactor * 0.7); 
 
   vec3 viewDirection = normalize(cameraPosition - vPosition);
-  float glow = fresnel(3.0, vNormal, viewDirection);
-  finalColor += glow * 0.2;
+  float glow = fresnel(uGlowPower, vNormal, viewDirection);
+  
+  finalColor += glow * uGlowColor; // Use color instead of intensity
+
   gl_FragColor = vec4(finalColor, 1.0);
 }
 `;
@@ -147,8 +148,15 @@ const material = new THREE.ShaderMaterial({
     uTime: { value: 0 },
     uColor1: { value: color1 },
     uColor2: { value: color2 },
-    // NEW: Add the light position uniform
     uLightPosition: { value: new THREE.Vector3(2, 2, 3) },
+    uDeformationFrequency: { value: 10.0 },
+    uDeformationAmount: { value: 0.15 },
+    uDeformationSpeed: { value: 0.5 },
+    uNoiseSpeed: { value: 0.3 },
+    uNoiseFreq1: { value: 2.0 },
+    uNoiseFreq2: { value: 8.0 },
+    uGlowPower: { value: 3.0 },
+    uGlowColor: { value: new THREE.Color(0.2, 0.2, 0.2) }, // Use color for intensity
   },
   vertexShader,
   fragmentShader,
@@ -159,7 +167,11 @@ const instancedMesh = new THREE.InstancedMesh(
   material,
   numberOfParticles
 );
-scene.add(instancedMesh);
+
+// NEW: Use a group for overall rotation
+const orbGroup = new THREE.Group();
+orbGroup.add(instancedMesh);
+scene.add(orbGroup);
 
 for (let i = 0; i < numberOfParticles; i++) {
   const theta = Math.random() * 2 * Math.PI;
@@ -172,7 +184,7 @@ for (let i = 0; i < numberOfParticles; i++) {
   particlesData.push({
     restingPosition: new THREE.Vector3(x, y, z),
     currentPosition: new THREE.Vector3(x, y, z),
-    repulsion: 1.5 + (Math.random() - 0.5) * 0.5, // Increased repulsion range
+    repulsion: 1.5 + (Math.random() - 0.5) * 0.5,
     damping: 0.05 + (Math.random() - 0.5) * 0.01,
   });
 
@@ -181,10 +193,92 @@ for (let i = 0; i < numberOfParticles; i++) {
   instancedMesh.setMatrixAt(i, dummy.matrix);
 }
 
+// --- GUI Customizer ---
+const gui = new lil.GUI();
+const params = {
+  // Scene
+  backgroundColor: "#000000",
+  // Shape & Animation
+  deformationFrequency: 10.0,
+  deformationAmount: 0.15,
+  deformationSpeed: 0.5,
+  rotationSpeedY: 0.001,
+  // Surface & Color
+  color1: color1.getHex(),
+  color2: color2.getHex(),
+  noiseSpeed: 0.3,
+  noiseFreq1: 2.0,
+  noiseFreq2: 8.0,
+  glowPower: 3.0,
+  glowColor: material.uniforms.uGlowColor.value.getHex(),
+  lightX: 2,
+  lightY: 2,
+  lightZ: 3,
+  // Interaction
+  interactionRadius: 1.0,
+  repulsionStrength: 1.0,
+  damping: 0.05,
+};
+
+// --- GUI Folders ---
+const sceneFolder = gui.addFolder("Scene");
+sceneFolder.addColor(params, "backgroundColor").onChange((value) => {
+  renderer.setClearColor(value);
+});
+
+const shapeFolder = gui.addFolder("Shape & Animation");
+shapeFolder
+  .add(params, "deformationFrequency", 1, 20)
+  .onChange((v) => (material.uniforms.uDeformationFrequency.value = v));
+shapeFolder
+  .add(params, "deformationAmount", 0, 1)
+  .onChange((v) => (material.uniforms.uDeformationAmount.value = v));
+shapeFolder
+  .add(params, "deformationSpeed", 0, 2)
+  .onChange((v) => (material.uniforms.uDeformationSpeed.value = v));
+shapeFolder.add(params, "rotationSpeedY", 0, 0.01);
+
+const surfaceFolder = gui.addFolder("Surface & Color");
+surfaceFolder
+  .addColor(params, "color1")
+  .onChange((v) => material.uniforms.uColor1.value.set(v));
+surfaceFolder
+  .addColor(params, "color2")
+  .onChange((v) => material.uniforms.uColor2.value.set(v));
+surfaceFolder
+  .add(params, "noiseSpeed", 0, 1)
+  .onChange((v) => (material.uniforms.uNoiseSpeed.value = v));
+surfaceFolder
+  .add(params, "noiseFreq1", 0, 10)
+  .onChange((v) => (material.uniforms.uNoiseFreq1.value = v));
+surfaceFolder
+  .add(params, "noiseFreq2", 0, 20)
+  .onChange((v) => (material.uniforms.uNoiseFreq2.value = v));
+surfaceFolder
+  .add(params, "glowPower", 0, 10)
+  .onChange((v) => (material.uniforms.uGlowPower.value = v));
+surfaceFolder
+  .addColor(params, "glowColor")
+  .onChange((v) => material.uniforms.uGlowColor.value.set(v));
+
+const lightFolder = surfaceFolder.addFolder("Light Position");
+lightFolder
+  .add(params, "lightX", -10, 10)
+  .onChange((v) => (material.uniforms.uLightPosition.value.x = v));
+lightFolder
+  .add(params, "lightY", -10, 10)
+  .onChange((v) => (material.uniforms.uLightPosition.value.y = v));
+lightFolder
+  .add(params, "lightZ", -10, 10)
+  .onChange((v) => (material.uniforms.uLightPosition.value.z = v));
+
+const interactionFolder = gui.addFolder("Mouse Interaction");
+interactionFolder.add(params, "interactionRadius", 0, 5);
+interactionFolder.add(params, "repulsionStrength", 0, 5);
+interactionFolder.add(params, "damping", 0.01, 0.1);
+
 // --- Animation Loop ---
 const clock = new THREE.Clock();
-const interactionRadius = 1.0; // Increased radius for a larger interaction area
-// NEW: Helper vectors for 3D calculations
 const virtualMouse3D = new THREE.Vector3();
 const repulsionDirection = new THREE.Vector3();
 const repulsionOffset = new THREE.Vector3();
@@ -196,41 +290,32 @@ function animate() {
   const elapsedTime = clock.getElapsedTime();
   material.uniforms.uTime.value = elapsedTime;
 
-  // Create a "virtual" 3D mouse position in world space
+  // Animate Group Rotation
+  orbGroup.rotation.y += params.rotationSpeedY;
+
   virtualMouse3D.set(mouse.x * 2.5, mouse.y * 2.5, 1.0);
 
   particlesData.forEach((particle, i) => {
-    const { restingPosition, currentPosition, repulsion, damping } = particle;
+    const { restingPosition, currentPosition, repulsion } = particle;
 
-    // --- UPDATED: True 3D Repulsion Logic ---
-    // 1. Calculate the 3D distance from the particle to the virtual mouse
     const distance = currentPosition.distanceTo(virtualMouse3D);
 
-    // Default target is the particle's resting spot
     targetPosition.copy(restingPosition);
 
-    if (distance < interactionRadius) {
-      // 2. Calculate the 3D direction away from the virtual mouse
+    if (distance < params.interactionRadius) {
       repulsionDirection
         .subVectors(currentPosition, virtualMouse3D)
         .normalize();
-
-      // 3. Calculate repulsion strength based on distance
-      const repulsionStrength = (1 - distance / interactionRadius) * repulsion;
-
-      // 4. Calculate the 3D offset
-      repulsionOffset
-        .copy(repulsionDirection)
-        .multiplyScalar(repulsionStrength);
-
-      // 5. Add the 3D offset to the resting position to get the final target
+      const repulsionForce =
+        (1 - distance / params.interactionRadius) *
+        repulsion *
+        params.repulsionStrength;
+      repulsionOffset.copy(repulsionDirection).multiplyScalar(repulsionForce);
       targetPosition.add(repulsionOffset);
     }
 
-    // Apply damping to the CURRENT position towards the TARGET position in 3D
-    currentPosition.lerp(targetPosition, damping);
+    currentPosition.lerp(targetPosition, params.damping);
 
-    // Update the matrix for this specific instance
     dummy.position.copy(currentPosition);
     dummy.rotation.set(
       elapsedTime * 0.2 + restingPosition.x,
